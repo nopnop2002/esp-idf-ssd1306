@@ -5,12 +5,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
-
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
 #include "esp_adc/adc_oneshot.h"
-#else
-#include "driver/adc.h"
-#endif
 
 #include "ssd1306.h"
 
@@ -104,7 +99,6 @@ static uint8_t VUMeter1[1024] = {
 
 void app_main(void)
 {
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
 	// ADC1 Init
 	adc_oneshot_unit_handle_t adc1_handle;
 	adc_oneshot_unit_init_cfg_t init_config1 = {
@@ -115,14 +109,9 @@ void app_main(void)
 	// ADC1 config
 	adc_oneshot_chan_cfg_t config = {
 		.bitwidth = ADC_BITWIDTH_DEFAULT,
-		.atten = ADC_ATTEN_DB_11,
+		.atten = ADC_ATTEN_DB_12,
 	};
 	ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle, ADC_CHANNEL_0, &config));
-#else
-	// ADC1 config
-	ESP_ERROR_CHECK(adc1_config_width(ADC_WIDTH_BIT_DEFAULT));
-	ESP_ERROR_CHECK(adc1_config_channel_atten(ADC1_CHANNEL_0, ADC_ATTEN_DB_11));
-#endif
 
 	SSD1306_t dev;
 
@@ -186,11 +175,7 @@ void app_main(void)
 	while(1) {
 		//ssd1306_clear_screen(&dev, false);
 		int adc_raw;
-#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
 		ESP_ERROR_CHECK(adc_oneshot_read(adc1_handle, ADC_CHANNEL_0, &adc_raw));
-#else
-		adc_raw = adc1_get_raw(ADC1_CHANNEL_0);
-#endif
 
 		// Convert to 10 bits(from 0 to 1023). Because the original code is for ATMEGA328.
 #ifndef CONFIG_IDF_TARGET_ESP32S2
