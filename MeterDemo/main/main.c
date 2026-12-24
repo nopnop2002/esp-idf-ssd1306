@@ -6,6 +6,8 @@
 #include "freertos/task.h"
 #include "esp_log.h"
 #include "esp_adc/adc_oneshot.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
 
 #include "ssd1306.h"
 
@@ -97,6 +99,58 @@ static uint8_t VUMeter1[1024] = {
 	0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
 };
 
+/*---------------------------------------------------------------
+		ADC Calibration
+---------------------------------------------------------------*/
+bool adc_calibration_init(adc_unit_t unit, adc_channel_t channel, adc_atten_t atten, adc_cali_handle_t *out_handle)
+{
+	adc_cali_handle_t handle = NULL;
+	esp_err_t ret = ESP_FAIL;
+	bool calibrated = false;
+
+#if ADC_CALI_SCHEME_CURVE_FITTING_SUPPORTED
+	if (!calibrated) {
+		ESP_LOGI(TAG, "calibration scheme version is %s", "Curve Fitting");
+		adc_cali_curve_fitting_config_t cali_config = {
+			.unit_id = unit,
+			.chan = channel,
+			.atten = atten,
+			.bitwidth = ADC_BITWIDTH_DEFAULT,
+		};
+		ret = adc_cali_create_scheme_curve_fitting(&cali_config, &handle);
+		if (ret == ESP_OK) {
+			calibrated = true;
+		}
+	}
+#endif
+
+#if ADC_CALI_SCHEME_LINE_FITTING_SUPPORTED
+	if (!calibrated) {
+		ESP_LOGI(TAG, "calibration scheme version is %s", "Line Fitting");
+		adc_cali_line_fitting_config_t cali_config = {
+			.unit_id = unit,
+			.atten = atten,
+			.bitwidth = ADC_BITWIDTH_DEFAULT,
+		};
+		ret = adc_cali_create_scheme_line_fitting(&cali_config, &handle);
+		if (ret == ESP_OK) {
+			calibrated = true;
+		}
+	}
+#endif
+
+	*out_handle = handle;
+	if (ret == ESP_OK) {
+		ESP_LOGI(TAG, "Calibration Success");
+	} else if (ret == ESP_ERR_NOT_SUPPORTED || !calibrated) {
+		ESP_LOGW(TAG, "eFuse not burnt, skip ADC calibration");
+	} else {
+		ESP_LOGE(TAG, "Invalid arg or no memory");
+	}
+
+	return calibrated;
+}
+
 void app_main(void)
 {
 	// ADC1 Init
@@ -112,6 +166,14 @@ void app_main(void)
 		.atten = ADC_ATTEN_DB_12,
 	};
 	ESP_ERROR_CHECK(adc_oneshot_config_channel(adc1_handle, ADC_CHANNEL_0, &config));
+
+	// ADC1 Calibration Init
+	adc_cali_handle_t adc1_cali_handle = NULL;
+	bool do_calibration = adc_calibration_init(ADC_UNIT_1, ADC_CHANNEL_0, ADC_ATTEN_DB_12, &adc1_cali_handle);
+	if (do_calibration == false) {
+		ESP_LOGE(TAG, "adc_calibration_init fail");
+		return;
+	}
 
 	SSD1306_t dev;
 
@@ -177,15 +239,14 @@ void app_main(void)
 		int adc_raw;
 		ESP_ERROR_CHECK(adc_oneshot_read(adc1_handle, ADC_CHANNEL_0, &adc_raw));
 
-		// Convert to 10 bits(from 0 to 1023). Because the original code is for ATMEGA328.
-#ifndef CONFIG_IDF_TARGET_ESP32S2
-		adc_raw = adc_raw / 4; // 12 bits -> 10 bits.
-#else
-		// ESP32S2 only support 13 bit width
-		adc_raw = adc_raw / 8; // 13 bits -> 10 bits.
-#endif
-		ESP_LOGD(TAG, "adc_raw=%d", adc_raw);
-		float MeterValue = adc_raw * 120.079 / 1023;
+		// Convert raw values into voltage.
+		int voltage = 0;
+		ESP_ERROR_CHECK(adc_cali_raw_to_voltage(adc1_cali_handle, adc_raw, &voltage));
+		ESP_LOGI(TAG, "ADC%d Channel[%d] Cali Voltage: %d mV", ADC_UNIT_1 + 1, ADC_CHANNEL_0, voltage);
+		float adc_vol = voltage / 1000.0;
+		ESP_LOGD(TAG, "adc_raw=0x%02x adc_vol=%f", adc_raw, adc_vol);
+
+		float MeterValue = adc_vol * 120.079 / 3.3;
 		MeterValue = MeterValue - 60.039;
 		int a1 = (hMeter + (sin(MeterValue / 502.64 * 6.283) * rMeter)); 
 		int a2 = (vMeter - (cos(MeterValue / 502.64 * 6.283) * rMeter)); 
